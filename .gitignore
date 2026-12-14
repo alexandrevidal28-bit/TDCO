@@ -1,0 +1,34 @@
+@"
+# Ambientes virtuais e cache do Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Chaves de API, senhas e variáveis de ambiente
+.env
+*.key
+*.pem
+credentials.json
+token.json
+
+# Arquivos de dados, planilhas, PDFs e imagens (evita subir documentos internos)
+*.xlsx
+*.xls
+*.csv
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.txt
+!requirements.txt
+ocr_input/
+ocr_output/
+
+# Configurações locais de IDE e sistema
+.vscode/
+.DS_Store
+Thumbs.db
+"@ | Out-File -FilePath .gitignore -Encoding utf8
