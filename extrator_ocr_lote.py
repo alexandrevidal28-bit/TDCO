@@ -4,6 +4,7 @@ import shutil
 from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox
+import concurrent.futures
 
 import fitz  # PyMuPDF
 import pytesseract
@@ -102,6 +103,56 @@ def coletar_arquivos(itens_selecionados):
     return arquivos_unicos, pastas_base
 
 
+def processar_arquivo_item(args):
+    idx, total, nome_exibicao, caminho = args
+    print(f"[{idx}/{total}] Processando: {nome_exibicao}...")
+    try:
+        data_arq = datetime.fromtimestamp(os.path.getmtime(caminho)).strftime("%d/%m/%Y %H:%M:%S")
+    except Exception:
+        data_arq = "Desconhecida"
+
+    bloco_partes = []
+    if caminho.lower().endswith(".pdf"):
+        try:
+            doc = fitz.open(caminho)
+            total_pags = len(doc)
+            bloco_partes.append(
+                f"\n{'=' * 80}\n"
+                f"ARQUIVO: {nome_exibicao}\n"
+                f"Data do Arquivo: {data_arq}\n"
+                f"Total de Páginas: {total_pags}\n"
+                f"{'=' * 80}\n\n"
+            )
+            for i, pagina in enumerate(doc, start=1):
+                texto = pagina.get_text("text").strip()
+                if len(texto) < 30:
+                    pix = pagina.get_pixmap(dpi=250)
+                    img = Image.open(io.BytesIO(pix.tobytes("png")))
+                    texto = pytesseract.image_to_string(img, lang="por").strip()
+                    img.close()
+                    pix = None
+                bloco_partes.append(f"--- Página {i} ---\n{texto}\n\n")
+            doc.close()
+        except Exception as e:
+            bloco_partes.append(f"\n[ERRO ao processar PDF {nome_exibicao}: {e}]\n\n")
+    else:
+        bloco_partes.append(
+            f"\n{'=' * 80}\n"
+            f"ARQUIVO: {nome_exibicao}\n"
+            f"Data do Arquivo: {data_arq}\n"
+            f"Total de Páginas: 1\n"
+            f"{'=' * 80}\n\n"
+        )
+        try:
+            with Image.open(caminho) as img:
+                texto = pytesseract.image_to_string(img, lang="por").strip()
+            bloco_partes.append(f"--- Página 1 ---\n{texto}\n\n")
+        except Exception as e:
+            bloco_partes.append(f"\n[ERRO ao processar imagem {nome_exibicao}: {e}]\n\n")
+
+    return idx, "".join(bloco_partes)
+
+
 def processar_lote(arquivos, pasta_destino, nome_relatorio):
     if not arquivos:
         print(f"Nenhum arquivo PDF ou imagem encontrado para: {nome_relatorio}")
@@ -120,43 +171,20 @@ def processar_lote(arquivos, pasta_destino, nome_relatorio):
         "=" * 80,
         "\n",
     ])
-    blocos = [cabecalho]
 
-    for idx, (nome_exibicao, caminho) in enumerate(arquivos, start=1):
-        print(f"[{idx}/{len(arquivos)}] Processando: {nome_exibicao}...")
-        data_arq = datetime.fromtimestamp(os.path.getmtime(caminho)).strftime("%d/%m/%Y %H:%M:%S")
+    total_arqs = len(arquivos)
+    tarefas = [(idx, total_arqs, nome_exibicao, caminho) for idx, (nome_exibicao, caminho) in enumerate(arquivos, start=1)]
 
-        if caminho.lower().endswith(".pdf"):
-            doc = fitz.open(caminho)
-            total_pags = len(doc)
-            blocos.append(
-                f"\n{'=' * 80}\n"
-                f"ARQUIVO: {nome_exibicao}\n"
-                f"Data do Arquivo: {data_arq}\n"
-                f"Total de Páginas: {total_pags}\n"
-                f"{'=' * 80}\n\n"
-            )
-            for i, pagina in enumerate(doc, start=1):
-                texto = pagina.get_text("text").strip()
-                if len(texto) < 30:
-                    pix = pagina.get_pixmap(dpi=250)
-                    img = Image.open(io.BytesIO(pix.tobytes("png")))
-                    texto = pytesseract.image_to_string(img, lang="por").strip()
-                    img.close()
-                    pix = None
-                blocos.append(f"--- Página {i} ---\n{texto}\n\n")
-            doc.close()
-        else:
-            blocos.append(
-                f"\n{'=' * 80}\n"
-                f"ARQUIVO: {nome_exibicao}\n"
-                f"Data do Arquivo: {data_arq}\n"
-                f"Total de Páginas: 1\n"
-                f"{'=' * 80}\n\n"
-            )
-            with Image.open(caminho) as img:
-                texto = pytesseract.image_to_string(img, lang="por").strip()
-            blocos.append(f"--- Página 1 ---\n{texto}\n\n")
+    resultados = [None] * total_arqs
+    max_workers = min(4, os.cpu_count() or 2)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {executor.submit(processar_arquivo_item, t): t[0] for t in tarefas}
+        for future in concurrent.futures.as_completed(futures):
+            idx, bloco_texto = future.result()
+            resultados[idx - 1] = bloco_texto
+
+    blocos = [cabecalho] + resultados
 
     nome_saida = f"relatorio_ocr_consolidado - {nome_relatorio}.txt"
     caminho_saida = os.path.join(pasta_destino, nome_saida)
