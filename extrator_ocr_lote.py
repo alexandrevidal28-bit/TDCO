@@ -5,6 +5,7 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox
 import concurrent.futures
+import threading
 
 import fitz  # PyMuPDF
 import pytesseract
@@ -25,51 +26,68 @@ for caminho in caminhos_possiveis:
 EXTENSOES_IMAGEM = (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp")
 
 
-def selecionar_pastas_e_arquivos():
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes("-topmost", True)
+class AppOCR:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Extrator OCR em Lote")
+        self.root.geometry("550x240")
+        self.root.resizable(False, False)
 
-    itens_selecionados = []
+        self.pasta_selecionada = tk.StringVar()
 
-    while True:
-        escolha = messagebox.askyesnocancel(
-            "Seleção de Entrada - OCR",
-            f"Itens na fila até agora: {len(itens_selecionados)}\n\n"
-            "• Clique em SIM para selecionar uma PASTA (com subpastas/arquivos)\n"
-            "• Clique em NÃO para selecionar ARQUIVOS AVULSOS (PDF/Imagens)\n"
-            "• Clique em CANCELAR para encerrar a seleção e iniciar o OCR"
-        )
+        tk.Label(root, text="Extrator OCR de Documentos e Imagens", font=("Arial", 12, "bold")).pack(pady=15)
 
-        if escolha is True:  # Selecionar Pasta
-            pasta = filedialog.askdirectory(title="Selecione uma pasta de Empenho")
-            if pasta and pasta not in itens_selecionados:
-                itens_selecionados.append(pasta)
-        elif escolha is False:  # Selecionar Arquivos Avulsos
-            arquivos = filedialog.askopenfilenames(
-                title="Selecione os arquivos PDF ou Imagens",
-                filetypes=[
-                    ("Documentos e Imagens", "*.pdf *.png *.jpg *.jpeg *.bmp *.tiff *.webp"),
-                    ("Todos os arquivos", "*.*"),
-                ],
-            )
-            for arq in arquivos:
-                if arq not in itens_selecionados:
-                    itens_selecionados.append(arq)
-        else:  # Cancelar -> sai do loop de seleção
-            break
+        frame_pasta = tk.Frame(root)
+        frame_pasta.pack(fill=tk.X, padx=20, pady=5)
 
-        if itens_selecionados:
-            continuar = messagebox.askyesno(
-                "Adicionar mais?",
-                f"Total selecionado: {len(itens_selecionados)} item(ns).\n\n"
-                "Deseja adicionar outra pasta ou mais arquivos?"
-            )
-            if not continuar:
-                break
+        tk.Label(frame_pasta, text="Pasta Selecionada:", anchor="w").pack(side=tk.TOP, anchor="w", pady=2)
+        
+        self.entry_pasta = tk.Entry(frame_pasta, textvariable=self.pasta_selecionada, width=52, state="readonly")
+        self.entry_pasta.pack(side=tk.LEFT, padx=(0, 10), ipady=3)
 
-    root.destroy()
-    return itens_selecionados
+        tk.Button(frame_pasta, text="Procurar...", command=self.escolher_pasta, width=12).pack(side=tk.LEFT)
+
+        self.btn_executar = tk.Button(root, text="Executar OCR", command=self.iniciar_processamento, bg="#4CAF50", fg="white", font=("Arial", 10, "bold"), width=20, height=2)
+        self.btn_executar.pack(pady=20)
+
+        self.lbl_status = tk.Label(root, text="Pronto", fg="gray")
+        self.lbl_status.pack(pady=2)
+
+    def escolher_pasta(self):
+        pasta = filedialog.askdirectory(title="Selecione a pasta com os documentos")
+        if pasta:
+            self.pasta_selecionada.set(pasta)
+
+    def iniciar_processamento(self):
+        pasta = self.pasta_selecionada.get()
+        if not pasta:
+            messagebox.showwarning("Aviso", "Por favor, selecione uma pasta primeiro.")
+            return
+
+        self.btn_executar.config(state=tk.DISABLED)
+        self.lbl_status.config(text="Processando OCR... Aguarde.", fg="blue")
+
+        threading.Thread(target=self.processar_thread, args=(pasta,), daemon=True).start()
+
+    def processar_thread(self, pasta):
+        try:
+            nome_pasta = os.path.basename(os.path.normpath(pasta))
+            arqs, _ = coletar_arquivos([pasta])
+            if not arqs:
+                self.root.after(0, lambda: messagebox.showinfo("Aviso", "Nenhum arquivo PDF ou imagem válido encontrado na pasta."))
+                self.root.after(0, lambda: self.reset_ui())
+                return
+
+            processar_lote(arqs, pasta, nome_pasta)
+            self.root.after(0, lambda: messagebox.showinfo("Sucesso", f"Processamento concluído!\nRelatório gerado na pasta selecionada."))
+        except Exception as e:
+            self.root.after(0, lambda: messagebox.showerror("Erro", f"Ocorreu um erro durante o processamento:\n{e}"))
+        finally:
+            self.root.after(0, lambda: self.reset_ui())
+
+    def reset_ui(self):
+        self.btn_executar.config(state=tk.NORMAL)
+        self.lbl_status.config(text="Pronto", fg="gray")
 
 
 def coletar_arquivos(itens_selecionados):
@@ -196,54 +214,9 @@ def processar_lote(arquivos, pasta_destino, nome_relatorio):
 
 
 def main():
-    itens = selecionar_pastas_e_arquivos()
-    if not itens:
-        print("Operação cancelada. Nenhum item selecionado.")
-        return
-
-    pastas = [i for i in itens if os.path.isdir(i)]
-    arquivos_avulsos = [i for i in itens if os.path.isfile(i)]
-
-    # Se selecionou mais de uma pasta, pergunta se gera um TXT por pasta ou tudo junto
-    gerar_separado = False
-    if len(pastas) > 1 and not arquivos_avulsos:
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        gerar_separado = messagebox.askyesno(
-            "Modo de Saída",
-            f"Você selecionou {len(pastas)} pastas.\n\n"
-            "• Clique em SIM para gerar um TXT separado dentro de CADA pasta\n"
-            "• Clique em NÃO para juntar todas as pastas em um ÚNICO TXT"
-        )
-        root.destroy()
-
-    if gerar_separado:
-        for pasta in pastas:
-            nome_pasta = os.path.basename(os.path.normpath(pasta))
-            print(f"\n>>> Iniciando pasta: {nome_pasta}")
-            arqs, _ = coletar_arquivos([pasta])
-            processar_lote(arqs, pasta, nome_pasta)
-    else:
-        arquivos, pastas_base = coletar_arquivos(itens)
-        if not arquivos:
-            print("Nenhum arquivo PDF ou imagem válido encontrado.")
-            return
-
-        # Define onde salvar o TXT consolidado único
-        if len(pastas_base) == 1 and not arquivos_avulsos:
-            pasta_destino = pastas_base[0]
-            nome_relatorio = os.path.basename(os.path.normpath(pasta_destino))
-        else:
-            primeiro_item = itens[0]
-            pasta_destino = primeiro_item if os.path.isdir(primeiro_item) else os.path.dirname(primeiro_item)
-            nome_relatorio = f"lote_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-
-        processar_lote(arquivos, pasta_destino, nome_relatorio)
-
-    print("\n" + "=" * 80)
-    print("PROCESSAMENTO CONCLUÍDO!")
-    print("=" * 80)
+    root = tk.Tk()
+    app = AppOCR(root)
+    root.mainloop()
 
 
 if __name__ == "__main__":
