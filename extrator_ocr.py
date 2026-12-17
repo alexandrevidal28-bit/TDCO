@@ -1,6 +1,9 @@
 import os
 import io
 import shutil
+import zipfile
+import tarfile
+import tempfile
 from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog
@@ -22,6 +25,64 @@ for caminho in caminhos_possiveis:
         break
 
 EXTENSOES_IMAGEM = (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp")
+EXTENSOES_COMPACTADAS = (".zip", ".tar", ".gz", ".tgz")
+
+temp_dirs_ativas = []
+
+
+def limpar_temps():
+    global temp_dirs_ativas
+    for td in temp_dirs_ativas:
+        try:
+            td.cleanup()
+        except Exception:
+            pass
+    temp_dirs_ativas = []
+
+
+def coletar_arquivos_de_pasta(pasta_raiz):
+    arquivos = []
+    
+    def varrer(diretorio):
+        try:
+            itens = os.listdir(diretorio)
+        except Exception:
+            return
+            
+        for nome in sorted(itens, key=lambda s: s.lower()):
+            caminho_completo = os.path.join(diretorio, nome)
+            
+            if os.path.isdir(caminho_completo):
+                varrer(caminho_completo)
+            elif os.path.isfile(caminho_completo):
+                ext = nome.lower()
+                if ext.endswith(".pdf") or ext.endswith(EXTENSOES_IMAGEM):
+                    relativo = os.path.relpath(caminho_completo, pasta_raiz)
+                    arquivos.append((relativo, caminho_completo))
+                elif ext.endswith(EXTENSOES_COMPACTADAS):
+                    temp_dir = tempfile.TemporaryDirectory()
+                    temp_dirs_ativas.append(temp_dir)
+                    try:
+                        if ext.endswith(".zip"):
+                            with zipfile.ZipFile(caminho_completo, 'r') as zf:
+                                zf.extractall(temp_dir.name)
+                        elif ext.endswith((".tar", ".gz", ".tgz")):
+                            with tarfile.open(caminho_completo, 'r:*') as tf:
+                                tf.extractall(temp_dir.name)
+                        
+                        nome_arq_base = os.path.relpath(caminho_completo, pasta_raiz)
+                        for r_t, _, n_ts in os.walk(temp_dir.name):
+                            for n_t in n_ts:
+                                if n_t.lower().endswith(".pdf") or n_t.lower().endswith(EXTENSOES_IMAGEM):
+                                    c_t = os.path.join(r_t, n_t)
+                                    rel_t = os.path.relpath(c_t, temp_dir.name)
+                                    nome_exib = f"{nome_arq_base} -> {rel_t}"
+                                    arquivos.append((nome_exib, c_t))
+                    except Exception as e:
+                        print(f"Erro ao processar arquivo compactado {caminho_completo}: {e}")
+
+    varrer(pasta_raiz)
+    return arquivos
 
 
 def selecionar_pasta():
@@ -32,80 +93,88 @@ def selecionar_pasta():
 
 
 def extrair_e_salvar_txt(pasta_raiz):
-    arquivos = []
-    for raiz, _, nomes in os.walk(pasta_raiz):
-        for nome in nomes:
-            if nome.lower().endswith(".pdf") or nome.lower().endswith(EXTENSOES_IMAGEM):
-                caminho_completo = os.path.join(raiz, nome)
-                relativo = os.path.relpath(caminho_completo, pasta_raiz)
-                arquivos.append((relativo, caminho_completo))
-    arquivos.sort(key=lambda x: x[0].lower())
+    global temp_dirs_ativas
+    temp_dirs_ativas = []
+    try:
+        arquivos = coletar_arquivos_de_pasta(pasta_raiz)
+        arquivos.sort(key=lambda x: x[0].lower())
 
-    if not arquivos:
-        print("Nenhum arquivo PDF ou imagem encontrado na pasta selecionada.")
-        return
+        if not arquivos:
+            print("Nenhum arquivo PDF, imagem ou arquivo compactado válido encontrado na pasta selecionada.")
+            return
 
-    agora = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-    nome_pasta = os.path.basename(os.path.normpath(pasta_raiz))
+        agora = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        nome_pasta = os.path.basename(os.path.normpath(pasta_raiz))
 
-    cabecalho = "\n".join([
-        "=" * 80,
-        "RELATÓRIO DE OCR - CONSOLIDAÇÃO DE DOCUMENTOS",
-        "=" * 80,
-        f"Pasta de Entrada: {pasta_raiz}",
-        f"Total de Arquivos: {len(arquivos)}",
-        f"Data/Hora: {agora}",
-        "Idioma: Português (por)",
-        "=" * 80,
-        "\n",
-    ])
-    blocos = [cabecalho]
+        cabecalho = "\n".join([
+            "=" * 80,
+            "RELATÓRIO DE OCR - CONSOLIDAÇÃO DE DOCUMENTOS",
+            "=" * 80,
+            f"Pasta de Entrada: {pasta_raiz}",
+            f"Total de Arquivos: {len(arquivos)}",
+            f"Data/Hora: {agora}",
+            "Idioma: Português (por)",
+            "=" * 80,
+            "\n",
+        ])
+        blocos = [cabecalho]
 
-    for idx, (nome_exibicao, caminho) in enumerate(arquivos, start=1):
-        print(f"[{idx}/{len(arquivos)}] Processando: {nome_exibicao}...")
-        data_arq = datetime.fromtimestamp(os.path.getmtime(caminho)).strftime("%d/%m/%Y %H:%M:%S")
+        for idx, (nome_exibicao, caminho) in enumerate(arquivos, start=1):
+            print(f"[{idx}/{len(arquivos)}] Processando: {nome_exibicao}...")
+            try:
+                data_arq = datetime.fromtimestamp(os.path.getmtime(caminho)).strftime("%d/%m/%Y %H:%M:%S")
+            except Exception:
+                data_arq = "Desconhecida"
 
-        if caminho.lower().endswith(".pdf"):
-            doc = fitz.open(caminho)
-            total_pags = len(doc)
-            blocos.append(
-                f"\n{'=' * 80}\n"
-                f"ARQUIVO: {nome_exibicao}\n"
-                f"Data do Arquivo: {data_arq}\n"
-                f"Total de Páginas: {total_pags}\n"
-                f"{'=' * 80}\n\n"
-            )
-            for i, pagina in enumerate(doc, start=1):
-                texto = pagina.get_text("text").strip()
-                if len(texto) < 30:
-                    pix = pagina.get_pixmap(dpi=250)
-                    img = Image.open(io.BytesIO(pix.tobytes("png")))
-                    texto = pytesseract.image_to_string(img, lang="por").strip()
-                    img.close()
-                    pix = None
-                blocos.append(f"--- Página {i} ---\n{texto}\n\n")
-            doc.close()
-        else:
-            blocos.append(
-                f"\n{'=' * 80}\n"
-                f"ARQUIVO: {nome_exibicao}\n"
-                f"Data do Arquivo: {data_arq}\n"
-                f"Total de Páginas: 1\n"
-                f"{'=' * 80}\n\n"
-            )
-            with Image.open(caminho) as img:
-                texto = pytesseract.image_to_string(img, lang="por").strip()
-            blocos.append(f"--- Página 1 ---\n{texto}\n\n")
+            if caminho.lower().endswith(".pdf"):
+                try:
+                    doc = fitz.open(caminho)
+                    total_pags = len(doc)
+                    blocos.append(
+                        f"\n{'=' * 80}\n"
+                        f"ARQUIVO: {nome_exibicao}\n"
+                        f"Data do Arquivo: {data_arq}\n"
+                        f"Total de Páginas: {total_pags}\n"
+                        f"{'=' * 80}\n\n"
+                    )
+                    for i, pagina in enumerate(doc, start=1):
+                        texto = pagina.get_text("text").strip()
+                        if len(texto) < 30:
+                            pix = pagina.get_pixmap(dpi=250)
+                            img = Image.open(io.BytesIO(pix.tobytes("png")))
+                            texto = pytesseract.image_to_string(img, lang="por").strip()
+                            img.close()
+                            pix = None
+                        blocos.append(f"--- Página {i} ---\n{texto}\n\n")
+                    doc.close()
+                except Exception as e:
+                    blocos.append(f"\n[ERRO ao processar PDF {nome_exibicao}: {e}]\n\n")
+            else:
+                blocos.append(
+                    f"\n{'=' * 80}\n"
+                    f"ARQUIVO: {nome_exibicao}\n"
+                    f"Data do Arquivo: {data_arq}\n"
+                    f"Total de Páginas: 1\n"
+                    f"{'=' * 80}\n\n"
+                )
+                try:
+                    with Image.open(caminho) as img:
+                        texto = pytesseract.image_to_string(img, lang="por").strip()
+                    blocos.append(f"--- Página 1 ---\n{texto}\n\n")
+                except Exception as e:
+                    blocos.append(f"\n[ERRO ao processar imagem {nome_exibicao}: {e}]\n\n")
 
-    nome_saida = f"relatorio_ocr_consolidado - {nome_pasta}.txt"
-    caminho_saida = os.path.join(pasta_raiz, nome_saida)
+        nome_saida = f"relatorio_ocr_consolidado - {nome_pasta}.txt"
+        caminho_saida = os.path.join(pasta_raiz, nome_saida)
 
-    with open(caminho_saida, "w", encoding="utf-8") as f:
-        f.write("".join(blocos))
+        with open(caminho_saida, "w", encoding="utf-8") as f:
+            f.write("".join(blocos))
 
-    print("\n" + "=" * 80)
-    print(f"ARQUIVO TXT GERADO COM SUCESSO EM:\n{caminho_saida}")
-    print("=" * 80)
+        print("\n" + "=" * 80)
+        print(f"ARQUIVO TXT GERADO COM SUCESSO EM:\n{caminho_saida}")
+        print("=" * 80)
+    finally:
+        limpar_temps()
 
 
 def main():

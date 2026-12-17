@@ -1,6 +1,9 @@
 import os
 import io
 import shutil
+import zipfile
+import tarfile
+import tempfile
 from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -24,6 +27,64 @@ for caminho in caminhos_possiveis:
         break
 
 EXTENSOES_IMAGEM = (".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp")
+EXTENSOES_COMPACTADAS = (".zip", ".tar", ".gz", ".tgz")
+
+temp_dirs_ativas = []
+
+
+def limpar_temps():
+    global temp_dirs_ativas
+    for td in temp_dirs_ativas:
+        try:
+            td.cleanup()
+        except Exception:
+            pass
+    temp_dirs_ativas = []
+
+
+def coletar_arquivos_de_pasta(pasta_raiz):
+    arquivos = []
+    
+    def varrer(diretorio):
+        try:
+            itens = os.listdir(diretorio)
+        except Exception:
+            return
+            
+        for nome in sorted(itens, key=lambda s: s.lower()):
+            caminho_completo = os.path.join(diretorio, nome)
+            
+            if os.path.isdir(caminho_completo):
+                varrer(caminho_completo)
+            elif os.path.isfile(caminho_completo):
+                ext = nome.lower()
+                if ext.endswith(".pdf") or ext.endswith(EXTENSOES_IMAGEM):
+                    relativo = os.path.relpath(caminho_completo, pasta_raiz)
+                    arquivos.append((relativo, caminho_completo))
+                elif ext.endswith(EXTENSOES_COMPACTADAS):
+                    temp_dir = tempfile.TemporaryDirectory()
+                    temp_dirs_ativas.append(temp_dir)
+                    try:
+                        if ext.endswith(".zip"):
+                            with zipfile.ZipFile(caminho_completo, 'r') as zf:
+                                zf.extractall(temp_dir.name)
+                        elif ext.endswith((".tar", ".gz", ".tgz")):
+                            with tarfile.open(caminho_completo, 'r:*') as tf:
+                                tf.extractall(temp_dir.name)
+                        
+                        nome_arq_base = os.path.relpath(caminho_completo, pasta_raiz)
+                        for r_t, _, n_ts in os.walk(temp_dir.name):
+                            for n_t in n_ts:
+                                if n_t.lower().endswith(".pdf") or n_t.lower().endswith(EXTENSOES_IMAGEM):
+                                    c_t = os.path.join(r_t, n_t)
+                                    rel_t = os.path.relpath(c_t, temp_dir.name)
+                                    nome_exib = f"{nome_arq_base} -> {rel_t}"
+                                    arquivos.append((nome_exib, c_t))
+                    except Exception as e:
+                        print(f"Erro ao processar arquivo compactado {caminho_completo}: {e}")
+
+    varrer(pasta_raiz)
+    return arquivos
 
 
 class AppOCR:
@@ -74,7 +135,7 @@ class AppOCR:
             nome_pasta = os.path.basename(os.path.normpath(pasta))
             arqs, _ = coletar_arquivos([pasta])
             if not arqs:
-                self.root.after(0, lambda: messagebox.showinfo("Aviso", "Nenhum arquivo PDF ou imagem válido encontrado na pasta."))
+                self.root.after(0, lambda: messagebox.showinfo("Aviso", "Nenhum arquivo PDF, imagem ou compactado válido encontrado na pasta."))
                 self.root.after(0, lambda: self.reset_ui())
                 return
 
@@ -83,6 +144,7 @@ class AppOCR:
         except Exception as e:
             self.root.after(0, lambda: messagebox.showerror("Erro", f"Ocorreu um erro durante o processamento:\n{e}"))
         finally:
+            limpar_temps()
             self.root.after(0, lambda: self.reset_ui())
 
     def reset_ui(self):
@@ -91,23 +153,41 @@ class AppOCR:
 
 
 def coletar_arquivos(itens_selecionados):
+    global temp_dirs_ativas
+    temp_dirs_ativas = []
     arquivos = []
     pastas_base = []
 
     for item in itens_selecionados:
         if os.path.isdir(item):
             pastas_base.append(item)
-            for raiz, _, nomes in os.walk(item):
-                for nome in nomes:
-                    if nome.lower().endswith(".pdf") or nome.lower().endswith(EXTENSOES_IMAGEM):
-                        caminho_completo = os.path.join(raiz, nome)
-                        # Mantém o nome da pasta selecionada + subcaminho relativo
-                        nome_pasta_pai = os.path.basename(os.path.normpath(item))
-                        relativo = os.path.join(nome_pasta_pai, os.path.relpath(caminho_completo, item))
-                        arquivos.append((relativo, caminho_completo))
+            arqs_pasta = coletar_arquivos_de_pasta(item)
+            arquivos.extend(arqs_pasta)
         elif os.path.isfile(item):
-            if item.lower().endswith(".pdf") or item.lower().endswith(EXTENSOES_IMAGEM):
+            ext = item.lower()
+            if ext.endswith(".pdf") or ext.endswith(EXTENSOES_IMAGEM):
                 arquivos.append((os.path.basename(item), item))
+            elif ext.endswith(EXTENSOES_COMPACTADAS):
+                temp_dir = tempfile.TemporaryDirectory()
+                temp_dirs_ativas.append(temp_dir)
+                try:
+                    if ext.endswith(".zip"):
+                        with zipfile.ZipFile(item, 'r') as zf:
+                            zf.extractall(temp_dir.name)
+                    elif ext.endswith((".tar", ".gz", ".tgz")):
+                        with tarfile.open(item, 'r:*') as tf:
+                            tf.extractall(temp_dir.name)
+                    
+                    nome_arq_base = os.path.basename(item)
+                    for r_t, _, n_ts in os.walk(temp_dir.name):
+                        for n_t in n_ts:
+                            if n_t.lower().endswith(".pdf") or n_t.lower().endswith(EXTENSOES_IMAGEM):
+                                c_t = os.path.join(r_t, n_t)
+                                rel_t = os.path.relpath(c_t, temp_dir.name)
+                                nome_exib = f"{nome_arq_base} -> {rel_t}"
+                                arquivos.append((nome_exib, c_t))
+                except Exception as e:
+                    print(f"Erro ao processar arquivo compactado {item}: {e}")
 
     # Remove duplicados mantendo a ordem e ordena pelo nome de exibição
     vistos = set()
