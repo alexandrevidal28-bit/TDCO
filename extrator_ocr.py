@@ -118,6 +118,7 @@ def extrair_e_salvar_txt(pasta_raiz):
             "\n",
         ])
         blocos = [cabecalho]
+        arquivos_com_falha = []
 
         for idx, (nome_exibicao, caminho) in enumerate(arquivos, start=1):
             print(f"[{idx}/{len(arquivos)}] Processando: {nome_exibicao}...")
@@ -140,14 +141,19 @@ def extrair_e_salvar_txt(pasta_raiz):
                     for i, pagina in enumerate(doc, start=1):
                         texto = pagina.get_text("text").strip()
                         if len(texto) < 30:
-                            pix = pagina.get_pixmap(dpi=250)
-                            img = Image.open(io.BytesIO(pix.tobytes("png")))
-                            texto = pytesseract.image_to_string(img, lang="por").strip()
-                            img.close()
-                            pix = None
+                            try:
+                                pix = pagina.get_pixmap(dpi=250)
+                                img = Image.open(io.BytesIO(pix.tobytes("png")))
+                                texto = pytesseract.image_to_string(img, lang="por").strip()
+                                img.close()
+                                pix = None
+                            except Exception as e_ocr:
+                                texto = f"[ERRO NO OCR DA PÁGINA {i}: {e_ocr}]"
                         blocos.append(f"--- Página {i} ---\n{texto}\n\n")
                     doc.close()
                 except Exception as e:
+                    erro_msg = f"Erro ao abrir/processar PDF: {e}"
+                    arquivos_com_falha.append((nome_exibicao, erro_msg))
                     blocos.append(f"\n[ERRO ao processar PDF {nome_exibicao}: {e}]\n\n")
             else:
                 blocos.append(
@@ -162,7 +168,22 @@ def extrair_e_salvar_txt(pasta_raiz):
                         texto = pytesseract.image_to_string(img, lang="por").strip()
                     blocos.append(f"--- Página 1 ---\n{texto}\n\n")
                 except Exception as e:
+                    erro_msg = f"Erro ao processar imagem: {e}"
+                    arquivos_com_falha.append((nome_exibicao, erro_msg))
                     blocos.append(f"\n[ERRO ao processar imagem {nome_exibicao}: {e}]\n\n")
+
+        secao_falhas = [
+            "\n" + "=" * 80,
+            "ARQUIVOS COM FALHA OU NÃO LIDOS PELO OCR (PARA ANÁLISE MANUAL)",
+            "=" * 80
+        ]
+        if arquivos_com_falha:
+            for nome_arq, err in arquivos_com_falha:
+                secao_falhas.append(f"- {nome_arq} -> Motivo: {err}")
+        else:
+            secao_falhas.append("Nenhum arquivo apresentou falha durante o processamento.")
+        secao_falhas.append("=" * 80 + "\n\n")
+        blocos.append("\n".join(secao_falhas))
 
         nome_saida = f"relatorio_ocr_consolidado - {nome_pasta}.txt"
         caminho_saida = os.path.join(pasta_raiz, nome_saida)

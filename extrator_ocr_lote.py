@@ -210,6 +210,7 @@ def processar_arquivo_item(args):
         data_arq = "Desconhecida"
 
     bloco_partes = []
+    falha = None
     if caminho.lower().endswith(".pdf"):
         try:
             doc = fitz.open(caminho)
@@ -224,14 +225,19 @@ def processar_arquivo_item(args):
             for i, pagina in enumerate(doc, start=1):
                 texto = pagina.get_text("text").strip()
                 if len(texto) < 30:
-                    pix = pagina.get_pixmap(dpi=250)
-                    img = Image.open(io.BytesIO(pix.tobytes("png")))
-                    texto = pytesseract.image_to_string(img, lang="por").strip()
-                    img.close()
-                    pix = None
+                    try:
+                        pix = pagina.get_pixmap(dpi=250)
+                        img = Image.open(io.BytesIO(pix.tobytes("png")))
+                        texto = pytesseract.image_to_string(img, lang="por").strip()
+                        img.close()
+                        pix = None
+                    except Exception as e_ocr:
+                        texto = f"[ERRO NO OCR DA PÁGINA {i}: {e_ocr}]"
                 bloco_partes.append(f"--- Página {i} ---\n{texto}\n\n")
             doc.close()
         except Exception as e:
+            erro_msg = f"Erro ao abrir/processar PDF: {e}"
+            falha = (nome_exibicao, erro_msg)
             bloco_partes.append(f"\n[ERRO ao processar PDF {nome_exibicao}: {e}]\n\n")
     else:
         bloco_partes.append(
@@ -246,9 +252,11 @@ def processar_arquivo_item(args):
                 texto = pytesseract.image_to_string(img, lang="por").strip()
             bloco_partes.append(f"--- Página 1 ---\n{texto}\n\n")
         except Exception as e:
+            erro_msg = f"Erro ao processar imagem: {e}"
+            falha = (nome_exibicao, erro_msg)
             bloco_partes.append(f"\n[ERRO ao processar imagem {nome_exibicao}: {e}]\n\n")
 
-    return idx, "".join(bloco_partes)
+    return idx, "".join(bloco_partes), falha
 
 
 def processar_lote(arquivos, pasta_destino, nome_relatorio):
@@ -274,15 +282,30 @@ def processar_lote(arquivos, pasta_destino, nome_relatorio):
     tarefas = [(idx, total_arqs, nome_exibicao, caminho) for idx, (nome_exibicao, caminho) in enumerate(arquivos, start=1)]
 
     resultados = [None] * total_arqs
+    arquivos_com_falha = []
     max_workers = min(4, os.cpu_count() or 2)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {executor.submit(processar_arquivo_item, t): t[0] for t in tarefas}
         for future in concurrent.futures.as_completed(futures):
-            idx, bloco_texto = future.result()
+            idx, bloco_texto, falha = future.result()
             resultados[idx - 1] = bloco_texto
+            if falha:
+                arquivos_com_falha.append(falha)
 
-    blocos = [cabecalho] + resultados
+    secao_falhas = [
+        "\n" + "=" * 80,
+        "ARQUIVOS COM FALHA OU NÃO LIDOS PELO OCR (PARA ANÁLISE MANUAL)",
+        "=" * 80
+    ]
+    if arquivos_com_falha:
+        for nome_arq, err in arquivos_com_falha:
+            secao_falhas.append(f"- {nome_arq} -> Motivo: {err}")
+    else:
+        secao_falhas.append("Nenhum arquivo apresentou falha durante o processamento.")
+    secao_falhas.append("=" * 80 + "\n\n")
+
+    blocos = [cabecalho] + resultados + ["\n".join(secao_falhas)]
 
     nome_saida = f"relatorio_ocr_consolidado - {nome_relatorio}.txt"
     caminho_saida = os.path.join(pasta_destino, nome_saida)
